@@ -2,6 +2,12 @@
 .vs/
 *.vcxproj.user
 
+# Reference-only sample folders, not part of the submitted project
+/463-sample/
+/HTMLParserTest/
+/HTMLParserTest.sln
+/HTMLParserTest.zip
+
 # Build output
 x64/
 Debug/
