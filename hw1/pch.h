@@ -8,6 +8,8 @@
 #define IP_STR_LEN 16
 #define INITIAL_BUF_SIZE 4096
 #define THRESHOLD 1024
+#define MAX_ROBOTS_SIZE (16 * 1024)
+#define MAX_PAGE_SIZE (2 * 1024 * 1024)
 
 #ifndef PCH_H
 #define PCH_H
@@ -17,6 +19,8 @@
 #include <time.h>
 #include <windows.h>
 #include "HTMLParserBase.h"
+#include <set>
+#include <string>
 
 
 #endif //PCH_H
