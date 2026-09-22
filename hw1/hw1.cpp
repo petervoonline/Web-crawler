@@ -412,25 +412,28 @@ bool Download(Socket& r_sock, struct sockaddr_in& server, const char* host,
 }
 
 int main(int argc, char* argv[]) {
-	// usage info and exit if wrong argument count, thread count isn't 1, or url input file error
+	// usage info and exit if wrong argument count
 	if (argc != 3) { 
-		printf("Usage: hw1.exe 1 <URL-input.txt>\n");
+		printf("Usage: hw1.exe <thread-count> <URL-input.txt>\n");
 		return 1;
 	}
+	// check thread count validity
 	char* arg_ptr; 
 	long thread_count = strtol(argv[1], &arg_ptr, 10);
 	if (*arg_ptr != '\0' || thread_count <= 0) {
 		printf("Usage: hw1.exe <thread-count> <URL-input.txt>. Thread count must be positive integer.\n");
 		exit(1);
 	}
-	Crawler crawler;
-	crawler.ReadFile(argv[2]);
+	// Start Winsock
 	WSADATA wsaData;
 	if (WSAStartup(MAKEWORD(2, 2), &wsaData) != 0) {
 		printf("Failed to initialzie Winsock\n");
 		exit(1);
 	}
-	HANDLE* handles = new HANDLE[thread_count];
+
+	Crawler crawler;
+	crawler.ReadFile(argv[2]);
+	HANDLE* handles = new HANDLE[thread_count]; // list of threads
 	for (int i = 0; i < thread_count; i++) {
 		handles[i] = CreateThread(NULL, 0, (LPTHREAD_START_ROUTINE)Crawler::Run, &crawler, 0, NULL);
 	}
@@ -441,9 +444,7 @@ int main(int argc, char* argv[]) {
 		WaitForSingleObject(handles[i], INFINITE);
 		CloseHandle(handles[i]);
 	}
-
-	return 0;
-	
+	delete[] handles;
 	WSACleanup();
 	return 0;
 }
