@@ -53,7 +53,7 @@ bool Socket::Read(SOCKET sock, int max_size) {
 		clock_t cur_time = clock();
 
 		if (cur_time >= max_down_time) {
-			printf("failed with slow download\n");
+			//printf("failed with slow download\n");
 			break; // slow download
 		}
 
@@ -67,7 +67,7 @@ bool Socket::Read(SOCKET sock, int max_size) {
 		if (select_ret > 0) {
 			int bytes = recv(sock, buf + cur_pos, allocated_size - cur_pos, 0);
 			if (bytes == SOCKET_ERROR) {
-				printf("failed with %d on recv\n", WSAGetLastError());
+				//printf("failed with %d on recv\n", WSAGetLastError());
 				break;
 			}
 			else if (bytes == 0) {
@@ -78,7 +78,7 @@ bool Socket::Read(SOCKET sock, int max_size) {
 			else {
 				cur_pos += bytes;
 				if (cur_pos > max_size) {
-					printf("failed with exceeding max\n");
+					//printf("failed with exceeding max\n");
 					break;
 				}
 				if (allocated_size - cur_pos < THRESHOLD) {
@@ -94,7 +94,7 @@ bool Socket::Read(SOCKET sock, int max_size) {
 			}
 		}
 		else {
-			printf("failed with %d\n", WSAGetLastError());
+			//printf("failed with %d\n", WSAGetLastError());
 			break;
 		}
 	}
@@ -106,7 +106,7 @@ bool Socket::Read(SOCKET sock, int max_size) {
 	}
 
 	if (strncmp(buf, "HTTP/", 5) != 0) {
-		printf("failed with non-HTTP header (does not begin with HTTP/)\n");
+		//printf("failed with non-HTTP header (does not begin with HTTP/)\n");
 		return false;
 	}
 	//printf("done in %d ms with %d bytes\n", recv_end - recv_start, cur_pos);
@@ -134,7 +134,7 @@ bool Download(Socket& r_sock, struct sockaddr_in& server, const char* host,
 	clock_t connect_start = clock();
 	int connect_ret = connect(sock, (struct sockaddr*)&server, sizeof(server));
 	if (connect_ret == SOCKET_ERROR) {
-		printf("failed with %d\n", WSAGetLastError());
+		//printf("failed with %d\n", WSAGetLastError());
 		closesocket(sock);
 		return false;
 	}
@@ -146,7 +146,7 @@ bool Download(Socket& r_sock, struct sockaddr_in& server, const char* host,
 	sprintf(send_request_buf,
 		"%s %s HTTP/1.0\r\n"
 		"Host: %s\r\n"
-		"User-agent: petervocrawler/1.2"
+		"User-agent: petervocrawler/1.3"
 		"\r\nConnection: close\r\n\r\n", method, path, host);
 	send(sock, send_request_buf, (int)strlen(send_request_buf), 0);
 
@@ -192,6 +192,7 @@ public:
 	LONG64 bytes_download;	//bytes for robots + page, mbps
 	long active_threads;
 	long http_2xx, http_3xx, http_4xx, http_5xx, http_other;
+	HANDLE quit_event;
 	char* file_buf;
 	Crawler();
 	~Crawler();
@@ -230,7 +231,7 @@ void Crawler::Run(LPVOID param) {
 
 		// check for valid http scheme
 		if (strncmp(url_cpy, "http://", 7) != 0) {
-			printf("failed with invalid scheme\n");
+			//printf("failed with invalid scheme\n");
 			continue;
 		}
 
@@ -264,12 +265,12 @@ void Crawler::Run(LPVOID param) {
 			char* port_end = url_ptr + request_offset;
 			port = strtol(colon_ptr + 1, &end_ptr, 10);
 			if (port <= 0 || port > 65535 || port_end != end_ptr) {
-				printf("failed with invalid port\n");
+				//printf("failed with invalid port\n");
 				continue;
 			}
 		}
 		if (host_bytes <= 0 || host_bytes >= MAX_HOST_LEN) {
-			printf("failed with invalid host length\n");
+			//printf("failed with invalid host length\n");
 			continue;
 		}
 
@@ -303,7 +304,7 @@ void Crawler::Run(LPVOID param) {
 		else { // If not, does DNS query
 			struct hostent* lookup_ret = gethostbyname(host);
 			if (lookup_ret == NULL) {
-				printf("failed with %d\n", WSAGetLastError());
+				//printf("failed with %d\n", WSAGetLastError());
 				continue;
 			}
 			memcpy(&server.sin_addr, lookup_ret->h_addr, lookup_ret->h_length);
@@ -340,7 +341,7 @@ void Crawler::Run(LPVOID param) {
 		int page_status, page_bytes;
 		bool page_ok = Download(recv_sock, server, host, request, "GET", 200, MAX_PAGE_SIZE, true, &page_status, &page_bytes);
 
-		if (page_status != 0) {   // 0 means no valid HTTP response was ever received - don't count those
+		if (page_status != 0) {   // 0 is no valid HTTP response received
 			InterlockedAdd64(&crawler->bytes_download, page_bytes);
 			if (page_status >= 200 && page_status < 300) {
 				InterlockedIncrement(&crawler->http_2xx);
@@ -361,7 +362,7 @@ void Crawler::Run(LPVOID param) {
 
 		if (page_ok) {
 			InterlockedIncrement(&crawler->url_crawled);
-			char* body = strstr(recv_soc	k.buf, "\r\n\r\n");
+			char* body = strstr(recv_sock.buf, "\r\n\r\n");
 			if (body == NULL) {
 				//printf("Failed with invalid header body\n");
 				continue;
@@ -380,7 +381,6 @@ void Crawler::Run(LPVOID param) {
 		}
 	}
 	delete parser;
-	free(recv_sock.buf);
 	InterlockedDecrement(&crawler->active_threads);
 }
 
@@ -447,13 +447,58 @@ void Crawler::ReadURLFile(const char* path) {
 }
 
 void Crawler::StatsRun(LPVOID param) {
+	Crawler* crawler = (Crawler*)param;
+	clock_t start_time = clock();
+	clock_t prev_time = start_time;
+	long prev_crawled = 0;
+	LONG64 prev_bytes = 0;
 
+	while (WaitForSingleObject(crawler->quit_event, 2000) == WAIT_TIMEOUT) {
+		clock_t now = clock();
+		int elapsed_sec = (int)((now - start_time) / CLOCKS_PER_SEC);
+
+		// get the queue size per thread
+		EnterCriticalSection(&crawler->cs_queue);
+		long q_size = (long)crawler->url_queue.size();
+		LeaveCriticalSection(&crawler->cs_queue);
+
+		long extracted = crawler->extracted;
+		long host_pass = crawler->host_pass;
+		long dns_passed = crawler->dns_passed;
+		long ip_passed = crawler->ip_passed;
+		long robots_passed = crawler->robots_passed;
+		long crawled = crawler->url_crawled;
+		long links_found = crawler->links_found;
+		LONG64 bytes_download = crawler->bytes_download;
+		long active = crawler->active_threads;
+
+		printf("[%3d] %4ld Q %6ld E %7ld H %6ld D %6ld I %5ld R %5ld C %5ld L %4ldK\n",elapsed_sec, active, q_size, extracted, host_pass, dns_passed,ip_passed, robots_passed, crawled, links_found / 1000);
+
+		// deltas since the last print, for pps, Mbps
+		double time_elapse = (double)(now - prev_time) / CLOCKS_PER_SEC;
+		long crawled_count = crawled - prev_crawled;
+		LONG64 bytes_count = bytes_download - prev_bytes;
+
+		double pps = (time_elapse > 0) ? crawled_count / time_elapse : 0.0;
+		double mbps = (time_elapse > 0) ? (bytes_count * 8.0 / 1e6) / time_elapse : 0.0;
+
+		printf("      *** crawling %.1f pps @ %.1f Mbps\n", pps, mbps);
+
+		prev_time = now;
+		prev_crawled = crawled;
+		prev_bytes = bytes_download;
+	}
 }
 
 Crawler::Crawler() {
 	InitializeCriticalSection(&	cs_queue);
 	InitializeCriticalSection(&cs_ip);
 	InitializeCriticalSection(&cs_host);
+	quit_event = CreateEvent(NULL, TRUE, FALSE, NULL);   // manual-reset, initially not signaled
+	if (quit_event == NULL) {
+		printf("CreateEvent failed with %d\n", GetLastError());
+		exit(1);
+	}
 	extracted = 0;
 	host_pass = 0;
 	dns_passed = 0;
@@ -474,10 +519,12 @@ Crawler::~Crawler() {
 	DeleteCriticalSection(&cs_queue);
 	DeleteCriticalSection(&cs_ip);
 	DeleteCriticalSection(&cs_host);
+	CloseHandle(quit_event);
 	delete[] file_buf;
 }
 
 int main(int argc, char* argv[]) {
+	clock_t program_start = clock();
 	// usage info and exit if wrong argument count
 	if (argc != 3) { 
 		printf("Failed to run. Usage: hw1.exe <thread-count> <URL-input.txt>\n");
@@ -499,18 +546,39 @@ int main(int argc, char* argv[]) {
 
 	Crawler crawler;
 	crawler.ReadURLFile(argv[2]);
-	HANDLE* handles = new HANDLE[thread_count]; // list of threads
+	crawler.active_threads = thread_count;
+
+	HANDLE stats_handle = CreateThread(NULL, 0, (LPTHREAD_START_ROUTINE)Crawler::StatsRun, &crawler, 0, NULL);	// start the stats thread
+
+	HANDLE* handles = new HANDLE[thread_count];	// list of crawl threads
 	for (int i = 0; i < thread_count; i++) {
 		handles[i] = CreateThread(NULL, 0, (LPTHREAD_START_ROUTINE)Crawler::Run, &crawler, 0, NULL);
 	}
 
-	// wait for all the threads to finish and cleanup
+	// wait for all the crawl threads to finish and cleanup
 	for (int i = 0; i < thread_count; i++)
 	{
 		WaitForSingleObject(handles[i], INFINITE);
 		CloseHandle(handles[i]);
 	}
 	delete[] handles;
+
+	SetEvent(crawler.quit_event);
+	WaitForSingleObject(stats_handle, INFINITE);
+	CloseHandle(stats_handle);
+
+	// final summary
+	double total_elapsed = (double)(clock() - program_start) / CLOCKS_PER_SEC;
+	if (total_elapsed <= 0) total_elapsed = 0.001;   // guard divide-by-zero on a near-instant run
+
+	printf("\nExtracted %ld URLs @ %.0f/s\n", crawler.extracted, crawler.extracted / total_elapsed);
+	printf("Looked up %ld DNS names @ %.0f/s\n", crawler.dns_passed, crawler.dns_passed / total_elapsed);
+	printf("Attempted %ld site robots @ %.0f/s\n", crawler.robots_passed, crawler.robots_passed / total_elapsed);
+	printf("Crawled %ld pages @ %.0f/s (%.2f MB)\n", crawler.url_crawled, crawler.url_crawled / total_elapsed, crawler.bytes_download / (1024.0 * 1024.0));
+	printf("Parsed %ld links @ %.0f/s\n", crawler.links_found, crawler.links_found / total_elapsed);
+	printf("HTTP codes: 2xx = %ld, 3xx = %ld, 4xx = %ld, 5xx = %ld, other = %ld\n",
+		crawler.http_2xx, crawler.http_3xx, crawler.http_4xx, crawler.http_5xx, crawler.http_other);
+
 	WSACleanup();
 	return 0;
 }
