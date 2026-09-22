@@ -21,6 +21,7 @@
 #include "HTMLParserBase.h"
 #include <set>
 #include <string>
+#include <queue>
 
 
 #endif //PCH_H
