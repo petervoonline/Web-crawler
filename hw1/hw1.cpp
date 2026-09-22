@@ -5,6 +5,169 @@
 #include "pch.h"
 using namespace std;
 
+class Socket {
+public:
+	char* buf;
+	int allocated_size;
+	int cur_pos;
+	Socket();
+	~Socket();
+	bool Read(SOCKET, int);
+};
+
+Socket::Socket() {
+	buf = (char*)malloc(size_t(INITIAL_BUF_SIZE));
+	if (buf == NULL) {
+		printf("Memory allocation failed\n");
+		exit(1);
+	}
+	allocated_size = INITIAL_BUF_SIZE;
+	cur_pos = 0;
+}
+
+Socket::~Socket() {
+	free(buf);
+}
+
+bool Socket::Read(SOCKET sock, int max_size) {
+	if (allocated_size > (32 * 1024)) { // if old_buffer is larger than 32kb, delete and start again with INITIAL_BUFF_SIZE
+		free(buf);
+		buf = (char*)malloc(size_t(INITIAL_BUF_SIZE));
+		if (buf == NULL) {
+			printf("Memory allocation failed\n");
+			exit(1);
+		}
+		allocated_size = INITIAL_BUF_SIZE;
+	}
+	int success = 0;
+	cur_pos = 0;
+	printf("\tLoading... ");
+	clock_t recv_start = clock();
+	clock_t max_down_time = recv_start + 10 * CLOCKS_PER_SEC; // download time can't exceed a total of 10s, converted to clock ticks
+	while (success == 0) {
+		// Declaring an empty fd_set and reinserting sock into fd_set
+		fd_set fd;
+		FD_ZERO(&fd);
+		FD_SET(sock, &fd);
+
+		clock_t cur_time = clock();
+
+		if (cur_time >= max_down_time) {
+			printf("failed with slow download\n");
+			break; // slow download
+		}
+
+		clock_t timeout_val = max_down_time - cur_time;
+		// Setting timeout to remaining time for download
+		struct timeval timeout;
+		timeout.tv_sec = timeout_val / CLOCKS_PER_SEC;
+		timeout.tv_usec = 0;
+		int select_ret = select(0, &fd, NULL, NULL, &timeout);
+
+		if (select_ret > 0) {
+			int bytes = recv(sock, buf + cur_pos, allocated_size - cur_pos, 0);
+			if (bytes == SOCKET_ERROR) {
+				printf("failed with %d on recv\n", WSAGetLastError());
+				break;
+			}
+			else if (bytes == 0) {
+				buf[cur_pos] = '\0';
+				success = 1;
+				break;
+			}
+			else {
+				cur_pos += bytes;
+				if (cur_pos > max_size) {
+					printf("failed with exceeding max\n");
+					break;
+				}
+				if (allocated_size - cur_pos < THRESHOLD) {
+					int new_size = allocated_size * 2;
+					char* temp_mem = (char*)realloc(buf, new_size);
+					if (temp_mem == NULL) {
+						printf("Memory reallocation failed\n");
+						return false;
+					}
+					buf = temp_mem;
+					allocated_size = new_size;
+				}
+			}
+		}
+		else {
+			printf("failed with %d\n", WSAGetLastError());
+			break;
+		}
+	}
+	clock_t recv_end = clock();
+
+	// recv loop is broken by timeout or error
+	if (!success) {
+		return false;
+	}
+
+	if (strncmp(buf, "HTTP/", 5) != 0) {
+		printf("failed with non-HTTP header (does not begin with HTTP/)\n");
+		return false;
+	}
+	printf("done in %d ms with %d bytes\n", recv_end - recv_start, cur_pos);
+	return true;
+}
+
+bool Download(Socket& r_sock, struct sockaddr_in& server, const char* host,
+	const char* path, const char* method, int code_base, int max_size, bool is_page) {
+	// Establishing the connection to server
+	SOCKET sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	if (sock == INVALID_SOCKET) {
+		printf("Failed to establish socket with %d\n", WSAGetLastError());
+		return false;
+	}
+
+	if (is_page) {
+		printf("\t* Connecting on page... ");
+	}
+	else {
+		printf("\tConnecting on robots... ");
+	}
+	clock_t connect_start = clock();
+	int connect_ret = connect(sock, (struct sockaddr*)&server, sizeof(server));
+	if (connect_ret == SOCKET_ERROR) {
+		printf("failed with %d\n", WSAGetLastError());
+		closesocket(sock);
+		return false;
+	}
+	clock_t connect_end = clock();
+	printf("done in %d ms\n", connect_end - connect_start);
+
+	// sending GET/HEAD request
+	char send_request_buf[MAX_REQUEST_LEN + MAX_HOST_LEN + 100];
+	sprintf(send_request_buf,
+		"%s %s HTTP/1.0\r\n"
+		"Host: %s\r\n"
+		"User-agent: petervocrawler/1.2"
+		"\r\nConnection: close\r\n\r\n", method, path, host);
+	send(sock, send_request_buf, (int)strlen(send_request_buf), 0);
+
+	// Receive loop
+	if (!r_sock.Read(sock, max_size)) {
+		closesocket(sock);
+		return false;
+	}
+
+	// Verfiy header, status code
+	printf("\tVerifying header... ");
+	int status_code;
+	sscanf(r_sock.buf, "HTTP/%*s %d", &status_code);
+	printf("status code %d\n", status_code);
+
+	if (status_code >= (code_base + 100) || status_code < code_base) {
+		closesocket(sock);
+		return false;
+	}
+	closesocket(sock);
+	return true;
+
+}
+
 class Crawler {
 public:
 	queue<char*> url_queue; // shared queue of URLs
@@ -16,7 +179,7 @@ public:
 	char* file_buf;
 	Crawler();
 	~Crawler();
-	void ReadFile(const char* path);
+	void ReadURLFile(const char* path);
 	static void Run(LPVOID param);
 };
 
@@ -173,7 +336,7 @@ void Crawler::Run(LPVOID param) {
 	free(recv_sock.buf);
 }
 
-void Crawler::ReadFile(const char* path) {
+void Crawler::ReadURLFile(const char* path) {
 	HANDLE h_file = CreateFile(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
 		FILE_ATTRIBUTE_NORMAL, NULL);
 	// process errors
@@ -248,169 +411,6 @@ Crawler::~Crawler() {
 	delete[] file_buf;
 }
 
-class Socket {
-public:
-	char* buf;
-	int allocated_size;
-	int cur_pos;
-	Socket();
-	~Socket();
-	bool Read(SOCKET, int);
-};
-
-Socket::Socket() {
-	buf = (char*)malloc(size_t(INITIAL_BUF_SIZE));
-	if (buf == NULL) {
-		printf("Memory allocation failed\n");
-		exit(1);
-	}
-	allocated_size = INITIAL_BUF_SIZE;
-	cur_pos = 0;
-}
-
-Socket::~Socket() {
-	free(buf);
-}
-
-bool Socket::Read(SOCKET sock, int max_size) {
-	if (allocated_size > (32 * 1024)) { // if old_buffer is larger than 32kb, delete and start again with INITIAL_BUFF_SIZE
-		free(buf);
-		buf = (char*)malloc(size_t(INITIAL_BUF_SIZE));
-		if (buf == NULL) {
-			printf("Memory allocation failed\n");
-			exit(1);
-		}
-		allocated_size = INITIAL_BUF_SIZE;
-	}
-	int success = 0;
-	cur_pos = 0;
-	printf("\tLoading... ");
-	clock_t recv_start = clock();
-	clock_t max_down_time = recv_start + 10 * CLOCKS_PER_SEC; // download time can't exceed a total of 10s, converted to clock ticks
-	while (success == 0) {
-		// Declaring an empty fd_set and reinserting sock into fd_set
-		fd_set fd;
-		FD_ZERO(&fd);
-		FD_SET(sock, &fd);
-
-		clock_t cur_time = clock();
-		
-		if (cur_time >= max_down_time) {
-			printf("failed with slow download\n");
-			break; // slow download
-		}
-
-		clock_t timeout_val = max_down_time - cur_time;
-		// Setting timeout to remaining time for download
-		struct timeval timeout;
-		timeout.tv_sec = timeout_val / CLOCKS_PER_SEC;
-		timeout.tv_usec = 0;
-		int select_ret = select(0, &fd, NULL, NULL, &timeout);
-
-		if (select_ret > 0) {
-			int bytes = recv(sock, buf + cur_pos, allocated_size - cur_pos, 0);
-			if (bytes == SOCKET_ERROR) {
-				printf("failed with %d on recv\n", WSAGetLastError());
-				break;
-			}
-			else if (bytes == 0) {
-				buf[cur_pos] = '\0';
-				success = 1;
-				break;
-			}
-			else {
-				cur_pos += bytes;
-				if (cur_pos > max_size) {
-					printf("failed with exceeding max\n");
-					break;
-				}
-				if (allocated_size - cur_pos < THRESHOLD) {
-					int new_size = allocated_size * 2;
-					char* temp_mem = (char*)realloc(buf, new_size);
-					if (temp_mem == NULL) {
-						printf("Memory reallocation failed\n");
-						return false;
-					}
-					buf = temp_mem;
-					allocated_size = new_size;
-				}
-			}
-		}
-		else {
-			printf("failed with %d\n", WSAGetLastError());
-			break;
-		}
-	}
-	clock_t recv_end = clock();
-
-	// recv loop is broken by timeout or error
-	if (!success) {
-		return false;
-	}
-
-	if (strncmp(buf, "HTTP/", 5) != 0) {
-		printf("failed with non-HTTP header (does not begin with HTTP/)\n");
-		return false;
-	}
-	printf("done in %d ms with %d bytes\n", recv_end - recv_start, cur_pos);
-	return true;
-}
-
-bool Download(Socket& r_sock, struct sockaddr_in& server, const char* host,
-	const char* path, const char* method, int code_base, int max_size, bool is_page) {
-	// Establishing the connection to server
-	SOCKET sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-	if (sock == INVALID_SOCKET) {
-		printf("Failed to establish socket with %d\n", WSAGetLastError());
-		return false;
-	}
-	
-	if (is_page) {
-		printf("\t* Connecting on page... ");
-	}
-	else {
-		printf("\tConnecting on robots... ");
-	}
-	clock_t connect_start = clock();
-	int connect_ret = connect(sock, (struct sockaddr*)&server, sizeof(server));
-	if (connect_ret == SOCKET_ERROR) {
-		printf("failed with %d\n", WSAGetLastError());
-		closesocket(sock);
-		return false;
-	}
-	clock_t connect_end = clock();
-	printf("done in %d ms\n", connect_end - connect_start);
-
-	// sending GET/HEAD request
-	char send_request_buf[MAX_REQUEST_LEN + MAX_HOST_LEN + 100];
-	sprintf(send_request_buf,
-		"%s %s HTTP/1.0\r\n"
-		"Host: %s\r\n"
-		"User-agent: petervocrawler/1.2"
-		"\r\nConnection: close\r\n\r\n", method, path, host);
-	send(sock, send_request_buf, (int)strlen(send_request_buf), 0);
-
-	// Receive loop
-	if (!r_sock.Read(sock, max_size)) {
-		closesocket(sock);
-		return false;
-	}
-
-	// Verfiy header, status code
-	printf("\tVerifying header... ");
-	int status_code;
-	sscanf(r_sock.buf, "HTTP/%*s %d", &status_code);
-	printf("status code %d\n", status_code);
-
-	if (status_code >= (code_base + 100) || status_code < code_base) {
-		closesocket(sock);
-		return false;
-	}
-	closesocket(sock);
-	return true;
-
-}
-
 int main(int argc, char* argv[]) {
 	// usage info and exit if wrong argument count
 	if (argc != 3) { 
@@ -432,7 +432,7 @@ int main(int argc, char* argv[]) {
 	}
 
 	Crawler crawler;
-	crawler.ReadFile(argv[2]);
+	crawler.ReadURLFile(argv[2]);
 	HANDLE* handles = new HANDLE[thread_count]; // list of threads
 	for (int i = 0; i < thread_count; i++) {
 		handles[i] = CreateThread(NULL, 0, (LPTHREAD_START_ROUTINE)Crawler::Run, &crawler, 0, NULL);
