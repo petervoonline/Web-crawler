@@ -41,7 +41,7 @@ bool Socket::Read(SOCKET sock, int max_size) {
 	}
 	int success = 0;
 	cur_pos = 0;
-	printf("\tLoading... ");
+	// printf("\tLoading... ");
 	clock_t recv_start = clock();
 	clock_t max_down_time = recv_start + 10 * CLOCKS_PER_SEC; // download time can't exceed a total of 10s, converted to clock ticks
 	while (success == 0) {
@@ -109,12 +109,15 @@ bool Socket::Read(SOCKET sock, int max_size) {
 		printf("failed with non-HTTP header (does not begin with HTTP/)\n");
 		return false;
 	}
-	printf("done in %d ms with %d bytes\n", recv_end - recv_start, cur_pos);
+	//printf("done in %d ms with %d bytes\n", recv_end - recv_start, cur_pos);
 	return true;
 }
 
 bool Download(Socket& r_sock, struct sockaddr_in& server, const char* host,
-	const char* path, const char* method, int code_base, int max_size, bool is_page) {
+	const char* path, const char* method, int code_base, int max_size, bool is_page,
+	int* out_status, int* out_bytes) {
+	*out_status = 0;   // 0 = no valid HTTP response was ever received
+	*out_bytes = 0;
 	// Establishing the connection to server
 	SOCKET sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
 	if (sock == INVALID_SOCKET) {
@@ -122,12 +125,12 @@ bool Download(Socket& r_sock, struct sockaddr_in& server, const char* host,
 		return false;
 	}
 
-	if (is_page) {
+	/*if (is_page) {
 		printf("\t* Connecting on page... ");
 	}
 	else {
 		printf("\tConnecting on robots... ");
-	}
+	}*/
 	clock_t connect_start = clock();
 	int connect_ret = connect(sock, (struct sockaddr*)&server, sizeof(server));
 	if (connect_ret == SOCKET_ERROR) {
@@ -136,7 +139,7 @@ bool Download(Socket& r_sock, struct sockaddr_in& server, const char* host,
 		return false;
 	}
 	clock_t connect_end = clock();
-	printf("done in %d ms\n", connect_end - connect_start);
+	//printf("done in %d ms\n", connect_end - connect_start);
 
 	// sending GET/HEAD request
 	char send_request_buf[MAX_REQUEST_LEN + MAX_HOST_LEN + 100];
@@ -154,10 +157,13 @@ bool Download(Socket& r_sock, struct sockaddr_in& server, const char* host,
 	}
 
 	// Verfiy header, status code
-	printf("\tVerifying header... ");
+	//printf("\tVerifying header... ");
 	int status_code;
 	sscanf(r_sock.buf, "HTTP/%*s %d", &status_code);
-	printf("status code %d\n", status_code);
+	//printf("status code %d\n", status_code);
+
+	*out_status = status_code;		// statis code for report
+	*out_bytes = r_sock.cur_pos;	// bytes count of current url for report
 
 	if (status_code >= (code_base + 100) || status_code < code_base) {
 		closesocket(sock);
@@ -170,17 +176,28 @@ bool Download(Socket& r_sock, struct sockaddr_in& server, const char* host,
 
 class Crawler {
 public:
-	queue<char*> url_queue; // shared queue of URLs
+	queue<char*> url_queue;	// shared queue of URLs
 	set<DWORD> seenIPs;
 	set<string> seenHosts;
 	CRITICAL_SECTION cs_queue;
 	CRITICAL_SECTION cs_ip;
 	CRITICAL_SECTION cs_host;
+	long extracted;			//E : number of extracted URLs from the queue
+	long host_pass;			//H : number of URLs that have passed host uniqueness
+	long dns_passed;		//D : number of successful DNS lookups
+	long ip_passed;			//I : number of URLs that have passed IP uniqueness
+	long robots_passed;		//R : number of URLs that have passed robots checks
+	long url_crawled;		//C : number of successfully crawled URLs(those for which a full HTTP response was obtained)
+	long links_found;		//L : total links found in thousands(use suffix K for Kilo)
+	LONG64 bytes_download;	//bytes for robots + page, mbps
+	long active_threads;
+	long http_2xx, http_3xx, http_4xx, http_5xx, http_other;
 	char* file_buf;
 	Crawler();
 	~Crawler();
 	void ReadURLFile(const char* path);
 	static void Run(LPVOID param);
+	static void StatsRun(LPVOID param);
 };
 
 void Crawler::Run(LPVOID param) {
@@ -199,6 +216,7 @@ void Crawler::Run(LPVOID param) {
 		int host_bytes;
 		char* url_cpy = crawler->url_queue.front();
 		crawler->url_queue.pop();
+		InterlockedIncrement(&crawler->extracted);
 		LeaveCriticalSection(&crawler->cs_queue);
 		
 		// Fragment removal
@@ -207,8 +225,8 @@ void Crawler::Run(LPVOID param) {
 			*fragment_ptr = '\0';
 		}
 
-		printf("URL: %s\n", url_cpy);
-		printf("\tParsing URL... ");
+		//printf("URL: %s\n", url_cpy);
+		//printf("\tParsing URL... ");
 
 		// check for valid http scheme
 		if (strncmp(url_cpy, "http://", 7) != 0) {
@@ -258,17 +276,17 @@ void Crawler::Run(LPVOID param) {
 		// extract host
 		strncpy(host, url_ptr, host_bytes);
 		host[host_bytes] = '\0';
-		printf("host %s, port %d\n", host, port);
+		//printf("host %s, port %d\n", host, port);
 
 		// Uniqueness check on hostname
 		EnterCriticalSection(&crawler->cs_host);
 		auto host_result = crawler->seenHosts.insert(host);
 		LeaveCriticalSection(&crawler->cs_host);
 		if (host_result.second == true) {
-			printf("\tChecking host uniqueness... passed\n");
+			InterlockedIncrement(&crawler->host_pass);
 		}
 		else {
-			printf("\tChecking host uniqueness... failed\n");
+			//printf("\tChecking host uniqueness... failed\n");
 			continue;
 		}
 
@@ -277,7 +295,7 @@ void Crawler::Run(LPVOID param) {
 		struct sockaddr_in server;
 		server.sin_family = AF_INET;
 
-		printf("\tDoing DNS... ");
+		//printf("\tDoing DNS... ");
 		DWORD ip = inet_addr(host);
 		if (ip != INADDR_NONE) { // If host is already numerical IP
 			server.sin_addr.s_addr = ip;
@@ -291,33 +309,61 @@ void Crawler::Run(LPVOID param) {
 			memcpy(&server.sin_addr, lookup_ret->h_addr, lookup_ret->h_length);
 		}
 		clock_t dns_end = clock();
+		InterlockedIncrement(&crawler->dns_passed);
 		server.sin_port = htons(port);
 		char ip_str[IP_STR_LEN];
 		strcpy(ip_str, inet_ntoa(server.sin_addr));
-		printf("done in %d ms, found %s\n", dns_end - dns_start, ip_str);
+		//printf("done in %d ms, found %s\n", dns_end - dns_start, ip_str);
 
 		// Uniqueness check on IP
 		EnterCriticalSection(&crawler->cs_ip);
 		auto ip_result = crawler->seenIPs.insert(server.sin_addr.s_addr);
 		LeaveCriticalSection(&crawler->cs_ip);
 		if (ip_result.second == true) {
-			printf("\tChecking IP uniqueness... passed\n");
+			InterlockedIncrement(&crawler->ip_passed);
 		}
 		else {
-			printf("\tChecking IP uniqueness... failed\n");
+			//printf("\tChecking IP uniqueness... failed\n");
 			continue;
 		}
 
 		// Connecting on robots
-		if (!Download(recv_sock, server, host, "/robots.txt", "HEAD", 400, MAX_ROBOTS_SIZE, false)) {
+		int robots_status, robots_bytes;
+		if (!Download(recv_sock, server, host, "/robots.txt", "HEAD", 400, MAX_ROBOTS_SIZE, false, &robots_status, &robots_bytes)) {
 			continue;
 		}
+		InterlockedIncrement(&crawler->robots_passed);
+		InterlockedAdd64(&crawler->bytes_download, robots_bytes);
+
 		// Connecting on the pages
 		// parse html body if status code is 2xx
-		if (Download(recv_sock, server, host, request, "GET", 200, MAX_PAGE_SIZE, true)) {
-			char* body = strstr(recv_sock.buf, "\r\n\r\n");
+		int page_status, page_bytes;
+		bool page_ok = Download(recv_sock, server, host, request, "GET", 200, MAX_PAGE_SIZE, true, &page_status, &page_bytes);
+
+		if (page_status != 0) {   // 0 means no valid HTTP response was ever received - don't count those
+			InterlockedAdd64(&crawler->bytes_download, page_bytes);
+			if (page_status >= 200 && page_status < 300) {
+				InterlockedIncrement(&crawler->http_2xx);
+			}
+			else if (page_status >= 300 && page_status < 400) {
+				InterlockedIncrement(&crawler->http_3xx);
+			}
+			else if (page_status >= 400 && page_status < 500) {
+				InterlockedIncrement(&crawler->http_4xx);
+			}
+			else if (page_status >= 500 && page_status < 600) {
+				InterlockedIncrement(&crawler->http_5xx);
+			}
+			else {
+				InterlockedIncrement(&crawler->http_other);
+			}
+		}
+
+		if (page_ok) {
+			InterlockedIncrement(&crawler->url_crawled);
+			char* body = strstr(recv_soc	k.buf, "\r\n\r\n");
 			if (body == NULL) {
-				printf("Failed with invalid header body\n");
+				//printf("Failed with invalid header body\n");
 				continue;
 			}
 			body += 4;
@@ -329,11 +375,13 @@ void Crawler::Run(LPVOID param) {
 			if (links < 0) {
 				links = 0;
 			}
-			printf("\t+ Parsing page... done in %d ms with %d links\n", parse_end - parse_start, links);
+			InterlockedAdd(&crawler->links_found, links);
+			//printf("\t+ Parsing page... done in %d ms with %d links\n", parse_end - parse_start, links);
 		}
 	}
 	delete parser;
 	free(recv_sock.buf);
+	InterlockedDecrement(&crawler->active_threads);
 }
 
 void Crawler::ReadURLFile(const char* path) {
@@ -398,10 +446,28 @@ void Crawler::ReadURLFile(const char* path) {
 	}
 }
 
+void Crawler::StatsRun(LPVOID param) {
+
+}
+
 Crawler::Crawler() {
 	InitializeCriticalSection(&	cs_queue);
 	InitializeCriticalSection(&cs_ip);
 	InitializeCriticalSection(&cs_host);
+	extracted = 0;
+	host_pass = 0;
+	dns_passed = 0;
+	ip_passed = 0;
+	robots_passed = 0;
+	url_crawled = 0;
+	links_found = 0;
+	bytes_download = 0;
+	active_threads = 0; 
+	http_2xx = 0;
+	http_3xx = 0;
+	http_4xx = 0;
+	http_5xx = 0;
+	http_other = 0;
 }
 
 Crawler::~Crawler() {
@@ -414,14 +480,14 @@ Crawler::~Crawler() {
 int main(int argc, char* argv[]) {
 	// usage info and exit if wrong argument count
 	if (argc != 3) { 
-		printf("Usage: hw1.exe <thread-count> <URL-input.txt>\n");
+		printf("Failed to run. Usage: hw1.exe <thread-count> <URL-input.txt>\n");
 		return 1;
 	}
 	// check thread count validity
 	char* arg_ptr; 
 	long thread_count = strtol(argv[1], &arg_ptr, 10);
 	if (*arg_ptr != '\0' || thread_count <= 0) {
-		printf("Usage: hw1.exe <thread-count> <URL-input.txt>. Thread count must be positive integer.\n");
+		printf("Failed to run. Usage: hw1.exe <thread-count> <URL-input.txt>. Thread count must be positive integer.\n");
 		exit(1);
 	}
 	// Start Winsock
