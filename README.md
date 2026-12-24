@@ -80,17 +80,17 @@ code histogram.
 ## Building
 
 Visual Studio 2022, x64 (the bundled HTML parser library is 64-bit only — 32-bit
-builds fail at compile time by design). Open `hw1.sln` and build, or:
+builds fail at compile time by design). Open `crawler.sln` and build, or:
 
-msbuild hw1.sln /p:Configuration=Release /p:Platform=x64
+msbuild crawler.sln /p:Configuration=Release /p:Platform=x64
 
 Release builds matter here; the debug parser library is dramatically slower.
 
 ## Usage
 
-hw1.exe <thread-count> <URL-input.txt>
+crawler.exe <thread-count> <URL-input.txt>
 
-hw1.exe 500 URL-input-1M.txt
+crawler.exe 500 URL-input-1M.txt
 
 One URL per line. Thread counts in the hundreds to low thousands are where this
 gets interesting — the pipeline is DNS- and latency-bound, not CPU-bound, so

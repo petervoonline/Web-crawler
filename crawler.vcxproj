@@ -22,7 +22,7 @@
     <VCProjectVersion>18.0</VCProjectVersion>
     <Keyword>Win32Proj</Keyword>
     <ProjectGuid>{f8fded3b-b639-4912-9384-63446ca13969}</ProjectGuid>
-    <RootNamespace>hw1</RootNamespace>
+    <RootNamespace>crawler</RootNamespace>
     <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
@@ -141,7 +141,7 @@
     </Manifest>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <ClCompile Include="hw1.cpp" />
+    <ClCompile Include="crawler.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="HTMLParserBase.h" />

@@ -329,7 +329,8 @@ void Crawler::Run(LPVOID param) {
 		}
 
 		// Connecting on robots
-		int robots_status, robots_bytes;
+		int robots_status;
+		int robots_bytes;
 		if (!Download(recv_sock, server, host, "/robots.txt", "HEAD", 400, MAX_ROBOTS_SIZE, false, &robots_status, &robots_bytes)) {
 			continue;
 		}
@@ -337,9 +338,9 @@ void Crawler::Run(LPVOID param) {
 		InterlockedAdd64(&crawler->bytes_download, robots_bytes);
 
 		// Connecting on the pages
-		// parse html body if status code is 2xx
-		int page_status, page_bytes;
-		bool page_ok = Download(recv_sock, server, host, request, "GET", 200, MAX_PAGE_SIZE, true, &page_status, &page_bytes);
+		int page_status;
+		int page_bytes;
+		bool valid_page = Download(recv_sock, server, host, request, "GET", 200, MAX_PAGE_SIZE, true, &page_status, &page_bytes);
 
 		if (page_status != 0) {   // 0 is no valid HTTP response received
 			InterlockedAdd64(&crawler->bytes_download, page_bytes);
@@ -359,8 +360,8 @@ void Crawler::Run(LPVOID param) {
 				InterlockedIncrement(&crawler->http_other);
 			}
 		}
-
-		if (page_ok) {
+		// parse html body if status code is 2xx
+		if (valid_page) {
 			InterlockedIncrement(&crawler->url_crawled);
 			char* body = strstr(recv_sock.buf, "\r\n\r\n");
 			if (body == NULL) {
@@ -527,14 +528,14 @@ int main(int argc, char* argv[]) {
 	clock_t program_start = clock();
 	// usage info and exit if wrong argument count
 	if (argc != 3) { 
-		printf("Failed to run. Usage: hw1.exe <thread-count> <URL-input.txt>\n");
+		printf("Failed to run. Usage: crawler.exe <thread-count> <URL-input.txt>\n");
 		return 1;
 	}
 	// check thread count validity
 	char* arg_ptr; 
 	long thread_count = strtol(argv[1], &arg_ptr, 10);
 	if (*arg_ptr != '\0' || thread_count <= 0) {
-		printf("Failed to run. Usage: hw1.exe <thread-count> <URL-input.txt>. Thread count must be positive integer.\n");
+		printf("Failed to run. Usage: crawler.exe <thread-count> <URL-input.txt>. Thread count must be positive integer.\n");
 		exit(1);
 	}
 	// Start Winsock
@@ -569,8 +570,6 @@ int main(int argc, char* argv[]) {
 
 	// final summary
 	double total_elapsed = (double)(clock() - program_start) / CLOCKS_PER_SEC;
-	if (total_elapsed <= 0) total_elapsed = 0.001;   // guard divide-by-zero on a near-instant run
-
 	printf("\nExtracted %ld URLs @ %.0f/s\n", crawler.extracted, crawler.extracted / total_elapsed);
 	printf("Looked up %ld DNS names @ %.0f/s\n", crawler.dns_passed, crawler.dns_passed / total_elapsed);
 	printf("Attempted %ld site robots @ %.0f/s\n", crawler.robots_passed, crawler.robots_passed / total_elapsed);
